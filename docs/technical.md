@@ -152,16 +152,16 @@ Bewusste Container-Limits gibt es nicht – der OOM-Killer des Hosts entscheidet
 der größte Verbraucher. Ein paar GB Swap auf dem Host sind die günstigere Versicherung: die Datenbank lässt sich aus
 dem Dump neu aufbauen, ein OOM-Kill mitten im mehrstündigen Import kostet dagegen Stunden.
 
-| Verbraucher                                                  | RSS         |
-|--------------------------------------------------------------|-------------|
-| OS + Docker                                                  | ~400 MB     |
-| Postgres (256 MB `shared_buffers` + ~15 Backends)            | ~450 MB     |
-| Martin (768 MB Kachel-Cache + Overhead)                      | ~850 MB     |
-| mastr-app                                                    | ~150 MB     |
-| mastr-static                                                 | ~30 MB      |
-| **Leerlauf**                                                 | **~1,9 GB** |
-| Import, 4 Worker (`iterparse` + COPY-Batches zu 1000 Zeilen) | ~400 MB     |
-| `CREATE INDEX` (`maintenance_work_mem`)                      | ~260 MB     |
+| Verbraucher                                                 | RSS         |
+|-------------------------------------------------------------|-------------|
+| OS + Docker                                                 | ~400 MB     |
+| Postgres (256 MB `shared_buffers` + ~15 Backends)           | ~450 MB     |
+| Martin (768 MB Kachel-Cache + Overhead)                     | ~850 MB     |
+| mastr-app                                                   | ~150 MB     |
+| mastr-static                                                | ~30 MB      |
+| **Leerlauf**                                                | **~1,9 GB** |
+| Import, 4 Worker (XML-Blöcke + COPY-Batches zu 1000 Zeilen) | ~400 MB     |
+| `CREATE INDEX` (`maintenance_work_mem`)                     | ~260 MB     |
 
 Damit bleiben im Peak rund 500 MB Luft. Drei Konsequenzen für Postgres:
 

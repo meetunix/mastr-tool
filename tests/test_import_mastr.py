@@ -6,8 +6,10 @@ database is replaced by the fake connection from conftest.py.
 
 from pathlib import Path
 
-from db.entities import Einheiten
+import pytest
+
 import import_mastr
+from db.entities import Einheiten
 from tests.conftest import FakeConnection, FakeCursor
 
 
@@ -226,6 +228,68 @@ class TestParseAndWriteXml:
         values = dict(zip(names, captured[0]))
         assert values["Weic"] is None
         assert values["Weic_nv"] is True
+
+
+class TestBrokenRecords:
+    """A broken record must not stop the import, and the log must name the file."""
+
+    @pytest.fixture
+    def connection(self, monkeypatch):
+        connection = FakeConnection()
+        monkeypatch.setattr(import_mastr, "get_db_connection", lambda: connection)
+        return connection
+
+    @pytest.fixture
+    def log(self):
+        messages = []
+        handler = import_mastr.logger.add(lambda message: messages.append(str(message)), format="{level} {message}")
+        yield messages
+        import_mastr.logger.remove(handler)
+
+    @staticmethod
+    def run(tmp_path, xml, silent=True):
+        xml_file = tmp_path / "EinheitenWind.xml"
+        xml_file.write_text(xml)
+        return import_mastr.parse_and_write_xml(xml_file, Einheiten.EinheitenWind, silent=silent)
+
+    @staticmethod
+    def imported_ids(connection):
+        return [row.split("\t")[0] for cursor in connection.cursors for row in cursor.copied_rows]
+
+    def test_invalid_character_is_removed_and_logged(self, tmp_path, connection, log):
+        xml = wind_xml(3).replace("<Hausnummer>1<", "<Hausnummer>1&#x02;a<")
+        report = self.run(tmp_path, xml)
+        assert self.imported_ids(connection) == ["SEE0", "SEE1", "SEE2"]
+        assert "1a" in connection.cursors[0].copied_rows[1].split("\t")
+        assert (report.repaired, report.skipped) == (1, 0)
+        assert log == ["WARNING EinheitenWind.xml: record SEE1: removed invalid characters U+0002\n"]
+
+    def test_value_that_cannot_be_converted_skips_the_record(self, tmp_path, connection, log):
+        xml = wind_xml(3).replace("SEE1</EinheitMastrNummer>", "SEE1</EinheitMastrNummer><Laengengrad>x</Laengengrad>")
+        report = self.run(tmp_path, xml)
+        assert self.imported_ids(connection) == ["SEE0", "SEE2"]
+        assert (report.repaired, report.skipped) == (0, 1)
+        assert log == [
+            "ERROR EinheitenWind.xml: record SEE1 skipped: ValueError: Laengengrad: 'x' is no valid NUMERIC\n"
+        ]
+
+    def test_too_many_broken_records_stop_the_import(self, tmp_path, connection, log):
+        """A changed dump format must not end in nearly empty tables."""
+        count = import_mastr.MAX_SKIPPED_RECORDS_PER_FILE + 1
+        xml = wind_xml(count).replace("2024-01-01T00:00:00", "invalid")
+        with pytest.raises(RuntimeError, match="broken records in EinheitenWind.xml"):
+            self.run(tmp_path, xml)
+        assert log[-1].startswith("ERROR import of file EinheitenWind.xml failed: RuntimeError")
+
+    def test_failed_file_is_named_in_the_log(self, tmp_path, connection, log):
+        with pytest.raises(ValueError):
+            self.run(tmp_path, wind_xml(3)[:-60])
+        assert log[-1].startswith("ERROR import of file EinheitenWind.xml failed: ValueError: incomplete file")
+
+    def test_start_and_end_of_a_file_are_logged(self, tmp_path, connection, log):
+        self.run(tmp_path, wind_xml(3), silent=False)
+        assert log[0] == "INFO import file EinheitenWind.xml\n"
+        assert log[1].startswith("INFO finished file EinheitenWind.xml: 3 records in ")
 
 
 class TestGeomIndices:

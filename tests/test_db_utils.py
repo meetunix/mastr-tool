@@ -5,10 +5,12 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
+import psycopg2
 import pytest
 
 from db.db_utils import DBConverter, DBElementWriter, to_copy_text
 from db.entities import Einheiten, Type
+from tests.conftest import FakeConnection
 
 
 class TestDBConverter:
@@ -229,6 +231,70 @@ class TestBatching:
         DBElementWriter(Einheiten.Katalogwerte, connection).cleanup()
         assert connection.cursors == []
         assert connection.closed is True
+
+
+class RejectingConnection(FakeConnection):
+    """Rejects every COPY that contains the text "broken", like Postgres does
+    for a value that does not fit into its column."""
+
+    def __init__(self, error):
+        super().__init__()
+        self.error = error
+
+    def cursor(self):
+        cursor = super().cursor()
+        copy_expert = cursor.copy_expert
+
+        def copy_or_reject(sql, file):
+            if "broken" in file.getvalue():
+                raise self.error
+            copy_expert(sql, file)
+
+        cursor.copy_expert = copy_or_reject
+        return cursor
+
+
+class TestRejectedRecords:
+    @staticmethod
+    def write(connection, values, on_error):
+        writer = DBElementWriter(Einheiten.Katalogwerte, connection, on_error=on_error)
+        for i, value in enumerate(values):
+            writer.write(ET.fromstring(f"<Katalogwert><Id>{i}</Id><Wert>{value}</Wert></Katalogwert>"))
+        writer.cleanup()
+        return writer
+
+    @pytest.mark.parametrize("error", [psycopg2.DataError("rejected"), psycopg2.IntegrityError("rejected")])
+    def test_only_the_rejected_record_is_skipped(self, error):
+        connection, rejected = RejectingConnection(error), []
+        writer = self.write(connection, ["a", "broken", "c"], lambda *args: rejected.append(args))
+        assert [row["Id"] for row in copied_values(connection, Einheiten.Katalogwerte)] == ["0", "2"]
+        assert rejected == [(1, error)]
+        assert writer.record_count == 2
+        # the failed transactions of the batch and of the single record
+        assert connection.rollbacks == 2
+
+    def test_errors_of_the_connection_are_not_skipped(self):
+        connection, rejected = RejectingConnection(psycopg2.OperationalError("connection lost")), []
+        with pytest.raises(psycopg2.OperationalError):
+            self.write(connection, ["a", "broken", "c"], lambda *args: rejected.append(args))
+        assert rejected == []
+
+    def test_coordinates_outside_of_the_utm_zones_skip_the_record(self):
+        connection, rejected = FakeConnection(), []
+        writer = DBElementWriter(
+            Einheiten.EinheitenWind, connection, on_error=lambda record_id, error: rejected.append(record_id)
+        )
+        for i, lon in enumerate(["10.5", "1000", "NaN", "11.5"]):
+            writer.write(
+                ET.fromstring(
+                    f"<EinheitWind><EinheitMastrNummer>SEE{i}</EinheitMastrNummer>"
+                    f"<Laengengrad>{lon}</Laengengrad><Breitengrad>52.1</Breitengrad></EinheitWind>"
+                )
+            )
+        writer.cleanup()
+        rows = copied_values(connection, Einheiten.EinheitenWind)
+        assert [row["EinheitMastrNummer"] for row in rows] == ["SEE0", "SEE3"]
+        assert rejected == ["SEE1", "SEE2"]
 
 
 class TestUtmEnrichment:

@@ -4,7 +4,6 @@ import os
 import re
 import sys
 import time
-import xml.etree.ElementTree as ET
 from multiprocessing import get_context
 from pathlib import Path
 from typing import Dict, List, Set
@@ -14,6 +13,7 @@ import psycopg2
 from db.db_utils import DBElementWriter, get_db_connection
 from db.entities import *
 from utils.mastr_logger import get_mastr_logger, LogLevel
+from utils.xml_records import read_records
 
 logger = get_mastr_logger(LogLevel.INFO)
 
@@ -22,6 +22,11 @@ FILE_PATTERN = re.compile(r"^(.*)_([0-9]{1,3}).xml$")
 # read-only role Martin connects with (see db/tiles.sql)
 TILES_DB_USER = "tiles_reader"
 TILES_DB_PASSWORD_DEFAULT = "tiles"
+
+# A few broken records are skipped. More of them in one file (up to 100000
+# records) mean that the format of the dump has changed: the import must fail
+# then instead of publishing incomplete tables.
+MAX_SKIPPED_RECORDS_PER_FILE = 100
 
 
 def get_files(files: Set[Path]) -> Dict[str, List[Path]]:
@@ -43,21 +48,55 @@ def get_files(files: Set[Path]) -> Dict[str, List[Path]]:
     return result
 
 
-def parse_and_write_xml(file: Path, entity: Einheiten, silent: bool) -> None:
+def error_text(error: Exception) -> str:
+    """Render an error in one line (database errors have several)."""
+    return f"{type(error).__name__}: {' '.join(str(error).split())}"
+
+
+class FileReport:
+    """Logs and counts the broken records of one source file."""
+
+    def __init__(self, file_name: str):
+        self.file_name = file_name
+        self.repaired = 0
+        self.skipped = 0
+
+    def on_repair(self, record_id: str | None, removed: list[str]) -> None:
+        self.repaired += 1
+        logger.warning(f"{self.file_name}: record {record_id}: removed invalid characters {', '.join(removed)}")
+
+    def on_error(self, record_id: str | None, error: Exception) -> None:
+        self.skipped += 1
+        logger.error(f"{self.file_name}: record {record_id} skipped: {error_text(error)}")
+        if self.skipped > MAX_SKIPPED_RECORDS_PER_FILE:
+            raise RuntimeError(f"more than {MAX_SKIPPED_RECORDS_PER_FILE} broken records in {self.file_name}")
+
+
+def parse_and_write_xml(file: Path, entity: Einheiten, silent: bool) -> FileReport:
+    """Import one source file. Broken records are repaired or skipped, any
+    other error is logged with the name of the file and raised."""
     if not silent:
         logger.info(f"import file {file.name}")
-    db_writer = DBElementWriter(entity, get_db_connection())
-    root = None
-    for event, elem in ET.iterparse(file, events=("start", "end")):
-        if event == "start":
-            if root is None:
-                root = elem
-            continue
-        if elem.tag == entity.value.__name__:
-            db_writer.write(elem)
-            elem.clear()  # Free memory held by this element
-            root.clear()  # Drop the processed record from the growing tree
-    db_writer.cleanup()
+    start = time.perf_counter()
+    report = FileReport(file.name)
+    try:
+        db_writer = DBElementWriter(entity, get_db_connection(), on_error=report.on_error)
+        record_tag = entity.value.__name__
+        id_tag = next(iter(entity.value)).name
+        for record in read_records(file, record_tag, id_tag, report.on_repair, report.on_error):
+            if record.tag == record_tag:
+                db_writer.write(record)
+        db_writer.cleanup()
+    except Exception as error:
+        # the import runs in parallel: the last "import file" line in the log
+        # is not necessarily the file that failed
+        logger.error(f"import of file {file.name} failed: {error_text(error)}")
+        raise
+    if not silent:
+        logger.info(
+            f"finished file {file.name}: {db_writer.record_count} records in {time.perf_counter() - start:.1f} s"
+        )
+    return report
 
 
 def create_schema(path_schema: Path) -> None:
@@ -299,8 +338,13 @@ def main():
                     )
                 )
 
-        for proc in processes:
-            proc.get()
+        reports = [proc.get() for proc in processes]
+
+    repaired = sum(report.repaired for report in reports)
+    skipped = sum(report.skipped for report in reports)
+    if repaired or skipped:
+        files = ", ".join(report.file_name for report in reports if report.repaired or report.skipped)
+        logger.warning(f"broken records in the dump: {repaired} repaired, {skipped} skipped ({files})")
 
     logger.info("create primary keys and indices")
     write_constraints(path_constraints)

@@ -111,6 +111,16 @@ Auch hier wird alle 30 Minuten geprüft, ob ein neuer Dump bei der Bundesnetzage
 docker compose logs -f mastr-tool
 ```
 
+Der Import verarbeitet mehrere Dateien parallel und protokolliert für jede Beginn (`import file …`) und Ende
+(`finished file …` mit Anzahl der Datensätze). Ein fehlerhafter Datensatz stoppt den Import nicht:
+
+- In XML verbotene Zeichen (z.B. `&#x02;`) werden entfernt, der Datensatz bleibt erhalten (`WARNING`).
+- Datensätze, die sich nicht lesen oder nicht in die Datenbank schreiben lassen, werden übersprungen (`ERROR`).
+
+Beide Meldungen nennen Datei und MaStR-Nummer, am Ende folgt eine Zusammenfassung (`broken records in the dump: …`).
+Bei mehr als 100 übersprungenen Datensätzen in einer Datei oder einer unvollständigen Datei bricht der Import ab
+(`import of file … failed`), damit keine lückenhaften Daten exportiert werden.
+
 ## Tile-Server (Mapbox Vector Tiles)
 
 [Martin](https://maplibre.org/martin/) liefert die Einheiten mit Koordinaten als Mapbox Vector Tiles (MVT) aus –

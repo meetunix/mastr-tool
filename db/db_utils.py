@@ -3,16 +3,23 @@ import io
 import os
 from datetime import datetime, date, timezone
 from decimal import Decimal
-from typing import Union
+from typing import Callable, Union
 from xml.etree.ElementTree import Element
 
 import psycopg2
+from pyproj.exceptions import ProjError
 
 from enricher.enricher import CoordinateConverter
 from .entities import Einheiten, EinheitenGeoEnrichment, Type
 
 # characters with a special meaning in COPY's text format
 _COPY_ESCAPES = str.maketrans({"\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t"})
+
+# errors caused by the values of a single record: conversion (ValueError,
+# ArithmeticError for Decimal), coordinates outside of the UTM zones and values
+# rejected by the database. Everything else (lost connection, missing table,
+# full disk) concerns the whole import.
+RECORD_ERRORS = (ValueError, ArithmeticError, ProjError, psycopg2.DataError, psycopg2.IntegrityError)
 
 
 def get_db_connection():
@@ -95,9 +102,19 @@ class UtmRowEnricher:
 class DBElementWriter:
     BATCH_LIMIT = 1000
 
-    def __init__(self, entity: Einheiten, connection):
+    def __init__(
+        self,
+        entity: Einheiten,
+        connection,
+        on_error: Callable[[str | None, Exception], None] | None = None,
+    ):
+        """on_error is called with the ID (first column) of a record that cannot
+        be imported and the error, the record is skipped. Without on_error the
+        error is raised."""
         self.entity = entity
         self.connection = connection
+        self.on_error = on_error
+        self.record_count = 0
         self.converter = DBConverter()
         self.copy_statement = self.__get_copy_statement()
         self.batch_list = []
@@ -112,7 +129,12 @@ class DBElementWriter:
         )
 
     def write(self, element: Element) -> None:
-        self.batch_list.append(self.__get_values(element))
+        try:
+            values = self.__get_values(element)
+        except RECORD_ERRORS as error:
+            self.__reject(element.findtext(self.__fields[0][0]), error)
+            return
+        self.batch_list.append(values)
         self.batch_count += 1
         if self.batch_count >= self.BATCH_LIMIT:
             self.__write_batch()
@@ -121,20 +143,40 @@ class DBElementWriter:
         self.__write_batch()
         self.connection.close()
 
+    def __reject(self, record_id: str | None, error: Exception) -> None:
+        if self.on_error is None:
+            raise error
+        self.on_error(record_id, error)
+
     def __write_batch(self) -> None:
         if self.batch_list:
-            if self.__utm_enricher is not None:
-                self.__utm_enricher.enrich(self.batch_list)
-            data = io.StringIO()
-            for row in self.batch_list:
-                data.write("\t".join(to_copy_text(value) for value in row))
-                data.write("\n")
-            data.seek(0)
-            with self.connection.cursor() as cursor:
-                cursor.copy_expert(self.copy_statement, data)
-                self.connection.commit()
+            try:
+                self.__write_rows(self.batch_list)
+            except RECORD_ERRORS:
+                # COPY rejects the whole batch because of a single record:
+                # write the records one by one to find it
+                self.connection.rollback()
+                for row in self.batch_list:
+                    try:
+                        self.__write_rows([row])
+                    except RECORD_ERRORS as error:
+                        self.connection.rollback()
+                        self.__reject(row[0], error)
         self.batch_list = []
         self.batch_count = 0
+
+    def __write_rows(self, rows: list[list]) -> None:
+        if self.__utm_enricher is not None:
+            self.__utm_enricher.enrich(rows)
+        data = io.StringIO()
+        for row in rows:
+            data.write("\t".join(to_copy_text(value) for value in row))
+            data.write("\n")
+        data.seek(0)
+        with self.connection.cursor() as cursor:
+            cursor.copy_expert(self.copy_statement, data)
+            self.connection.commit()
+        self.record_count += len(rows)
 
     def __get_copy_statement(self) -> str:
         return f"COPY {self.entity.name} ({','.join([e.name for e in self.entity.value])}) FROM STDIN"
@@ -158,6 +200,9 @@ class DBElementWriter:
             if nv_flag is not None and nv_flag.strip().lower() in ("true", "1"):
                 value = None
 
-            sql_params.append(convert(value, field_type))
+            try:
+                sql_params.append(convert(value, field_type))
+            except (ValueError, ArithmeticError) as error:
+                raise ValueError(f"{name}: {value!r} is no valid {field_type.name}") from error
 
         return sql_params
