@@ -74,7 +74,7 @@ martin:
   enabled: true
   image:
     repository: ghcr.io/maplibre/martin
-    tag: "1.16.1"
+    tag: "2.1.0"
   # Port the container listens on. It is passed to Martin as
   # MARTIN_LISTEN_ADDRESSES, so it overrides listen_addresses in the config.
   containerPort: 7800

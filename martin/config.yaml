@@ -29,7 +29,7 @@ cache:
 cache_control: "public, max-age=3600"
 
 # the web UI is only reachable from localhost anyway; for debugging start
-# Martin with `--webui enableforall`
+# Martin with `--webui enable-for-all`
 web_ui: disable
 
 # download-mastr.sh purges the tile cache after every import, so the map shows

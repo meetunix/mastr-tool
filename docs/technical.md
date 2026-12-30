@@ -15,8 +15,9 @@ Server, QGIS, MapLibre – steht in der [README](../README.md#tile-server-mapbox
 Ein Layer je Energieträger: `wind`, `solar`, `biomasse`, `wasser`, `geothermie`, `stromspeicher`, `kernkraft`,
 `verbrennung`, `gaserzeuger`, `gasspeicher`, `gasverbraucher`, `stromverbraucher` – jeweils als Quelle `tiles.<layer>`.
 Die Kachel-URL hat keine Endung; `…/{z}/{x}/{y}.pbf` leitet mit `301` auf die endungslose URL um, ebenso ein
-`/tiles/`-Präfix. Die Vorschau-Karte der Web-UI ist standardmäßig aus (`web_ui: disable`), zum Testen Martin mit
-`--webui enableforall` starten.
+`/tiles/`-Präfix. Koordinaten außerhalb der Zoomstufe (`x` oder `y` ≥ 2^z) und Zoomstufen über 14 antworten mit `404`.
+Die Vorschau-Karte der Web-UI ist standardmäßig aus (`web_ui: disable`), zum Testen Martin mit `--webui enable-for-all`
+starten.
 
 ## PostGIS
 
@@ -144,6 +145,20 @@ weiter.
 Ein Memory-Limit für den Container muss über 768 MiB Luft lassen – bei `limits.memory: 768Mi` würde Martin durch den
 Cache selbst in den OOM-Kill laufen. Die PMTiles-, Font- und Sprite-Caches bleiben leer, ihre Budgets werden nicht vorab
 belegt.
+
+### Version und Image
+
+Das Image von Martin 2 braucht auf x86_64 eine CPU mit x86-64-v3 (AVX2, ab ca. 2015), sonst bricht es mit
+`illegal instruction` ab. Für ältere CPUs gibt es den Tag mit der Endung `-legacycpu`. Das Image enthält keine Shell und
+läuft als Benutzer 65532: Healthchecks müssen `martin health` direkt aufrufen, und `martin/config.yaml` muss für alle
+lesbar sein.
+
+Martin 2 liefert dieselben Kacheln zusätzlich unter `/ogc` als OGC API aus. Das lässt sich in der Konfiguration nicht
+abschalten; wer den Zugang nicht anbieten will, sperrt den Pfad im Reverse Proxy – wie `/cache` (Purge ohne
+Anmeldung) und `/_/metrics`.
+
+Clients, die mit `Accept: application/vnd.maplibre-tile` ausdrücklich danach fragen (MapLibre mit `encoding: "mlt"`),
+bekommen MLT statt MVT. `convert_to_mlt: disabled` würde diese Clients mit `406` abweisen.
 
 ## Speicherbudget (3 GiB)
 

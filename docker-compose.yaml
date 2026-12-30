@@ -88,7 +88,7 @@ services:
   #   http://127.0.0.1:8082/tiles.wind/{z}/{x}/{y}  the tile
   martin:
     pull_policy: if_not_present
-    image: ghcr.io/maplibre/martin:1.16.1
+    image: ghcr.io/maplibre/martin:2.1.0
     container_name: mastr-martin
     restart: unless-stopped
     command: [ "--config", "/etc/martin/config.yaml" ]
@@ -99,8 +99,9 @@ services:
     ports:
       - "127.0.0.1:8082:7800"
     healthcheck:
-      # the image's built-in check uses Martin's default port 3000
-      test: [ "CMD-SHELL", "wget --spider -q http://127.0.0.1:7800/health || exit 1" ]
+      # the image's built-in check uses Martin's default port 3000. Exec form:
+      # the image has neither a shell nor wget
+      test: [ "CMD", "/usr/local/bin/martin", "health", "--url", "http://127.0.0.1:7800/health" ]
       interval: 30s
       timeout: 5s
       retries: 3

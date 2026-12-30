@@ -6,6 +6,7 @@ there. docker compose mounts martin/config.yaml, the Helm chart ships
 charts/mastr-tool/files/martin.yaml - both must stay identical.
 """
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -83,6 +84,22 @@ class TestServer:
     def test_listen_addresses_can_be_overridden(self):
         """The Helm chart passes martin.containerPort as MARTIN_LISTEN_ADDRESSES."""
         assert "listen_addresses: ${MARTIN_LISTEN_ADDRESSES:-0.0.0.0:7800}" in config_lines()
+
+
+class TestImage:
+    COMPOSE = (ROOT / "docker-compose.yaml").read_text()
+
+    def test_compose_chart_and_readme_use_the_same_version(self):
+        version = re.search(r"image: ghcr\.io/maplibre/martin:(\S+)", self.COMPOSE).group(1)
+        for file in ("charts/mastr-tool/values.yaml", "README.md"):
+            tag = re.search(r'repository: ghcr\.io/maplibre/martin\n\s+tag: "([^"]+)"', (ROOT / file).read_text())
+            assert tag.group(1) == version, file
+
+    def test_healthcheck_needs_no_shell(self):
+        """The image of Martin 2 has no shell and no wget: a CMD-SHELL check
+        would report a working server as unhealthy."""
+        service = self.COMPOSE.split("\n  martin:\n")[1].split("\n  mastr-app:\n")[0]
+        assert 'test: [ "CMD", "/usr/local/bin/martin", "health", "--url", "http://127.0.0.1:7800/health" ]' in service
 
 
 class TestNoLegacyTileServer:

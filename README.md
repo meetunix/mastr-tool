@@ -229,7 +229,7 @@ martin:
   enabled: true
   image:
     repository: ghcr.io/maplibre/martin
-    tag: "1.16.1"
+    tag: "2.1.0"
   dbPassword: "change-me-please"  # Passwort der Rolle tiles_reader
   service:
     type: ClusterIP

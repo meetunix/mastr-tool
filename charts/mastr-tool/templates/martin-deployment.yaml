@@ -39,7 +39,7 @@ spec:
         {{- include "mastr-tool.labels" . | nindent 8 }}
         app.kubernetes.io/component: martin
     spec:
-      # the Martin image has no USER directive and runs as root
+      # the Martin image runs as the non-root user 65532
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
