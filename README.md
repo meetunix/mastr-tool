@@ -96,8 +96,9 @@ docker compose up -d --build
 Startet alle Services. Die WebUI ist unter `127.0.0.1:8081` erreichbar, die exportierten Dateien unter `127.0.0.1:8080`,
 der Tile-Server unter `127.0.0.1:8082` (siehe [Tile-Server](#tile-server-mapbox-vector-tiles)).
 
-`./build.sh` baut nur die Images `mastr-tool:latest` und `mastr-static:latest` aus dem aktuellen Checkout, z. B. um sie
-in eine eigene Registry zu laden.
+`./build.sh` baut nur die Images `mastr-tool` und `mastr-static` aus dem aktuellen Checkout, z. B. um sie in eine eigene
+Registry zu laden. Der Branch bestimmt den Tag: `main` wird zu `latest`, jeder andere Branch bekommt seinen Namen
+(`devel` → `mastr-tool:devel`).
 
 Nur importieren und exportieren, ohne Webserver und WebUI:
 
